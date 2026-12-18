@@ -391,6 +391,12 @@ func (n *regexNode) reduceConcatenation() *regexNode {
 // Nested repeaters just get multiplied with each other if they're not
 // too lumpy
 func (n *regexNode) reduceRep() *regexNode {
+	// Repeating a literal empty expression has no observable effect. In addition to
+	// being unnecessary, retaining the loop would require one backtracking frame per
+	// mandatory iteration even though no input is consumed.
+	if len(n.children) == 1 && n.children[0].t == ntEmpty {
+		return n.children[0]
+	}
 
 	u := n
 	t := n.t

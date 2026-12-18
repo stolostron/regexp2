@@ -173,7 +173,9 @@ func (r *runner) scan(rt []rune, textstart int, quick bool, timeout time.Duratio
 
 func (r *runner) execute() error {
 
-	r.goTo(0)
+	if err := r.goTo(0); err != nil {
+		return err
+	}
 
 	for {
 
@@ -193,7 +195,9 @@ func (r *runner) execute() error {
 			break
 
 		case syntax.Goto:
-			r.goTo(r.operand(0))
+			if err := r.goTo(r.operand(0)); err != nil {
+				return err
+			}
 			continue
 
 		case syntax.Testref:
@@ -211,7 +215,9 @@ func (r *runner) execute() error {
 		case syntax.Lazybranch | syntax.Back:
 			r.trackPop()
 			r.textto(r.trackPeek())
-			r.goTo(r.operand(0))
+			if err := r.goTo(r.operand(0)); err != nil {
+				return err
+			}
 			continue
 
 		case syntax.Setmark:
@@ -274,9 +280,11 @@ func (r *runner) execute() error {
 			matched := r.textPos() - r.stackPeek()
 
 			if matched != 0 { // Nonempty match -> loop now
-				r.trackPush2(r.stackPeek(), r.textPos()) // Save old mark, textpos
-				r.stackPush(r.textPos())                 // Make new mark
-				r.goTo(r.operand(0))                     // Loop
+				r.trackPush2(r.stackPeek(), r.textPos())     // Save old mark, textpos
+				r.stackPush(r.textPos())                     // Make new mark
+				if err := r.goTo(r.operand(0)); err != nil { // Loop
+					return err
+				}
 			} else { // Empty match -> straight now
 				r.trackPushNeg1(r.stackPeek()) // Save old mark
 				r.advance(1)                   // Straight
@@ -334,10 +342,12 @@ func (r *runner) execute() error {
 
 			r.trackPopN(2)
 			pos := r.trackPeekN(1)
-			r.trackPushNeg1(r.trackPeek()) // Save old mark
-			r.stackPush(pos)               // Make new mark
-			r.textto(pos)                  // Recall position
-			r.goTo(r.operand(0))           // Loop
+			r.trackPushNeg1(r.trackPeek())               // Save old mark
+			r.stackPush(pos)                             // Make new mark
+			r.textto(pos)                                // Recall position
+			if err := r.goTo(r.operand(0)); err != nil { // Loop
+				return err
+			}
 			continue
 
 		case syntax.Lazybranchmark | syntax.Back2:
@@ -382,9 +392,11 @@ func (r *runner) execute() error {
 				r.trackPushNeg2(mark, count) // Save old mark, count
 				r.advance(2)                 // Straight
 			} else { // Nonempty match -> count+loop now
-				r.trackPush1(mark)                 // remember mark
-				r.stackPush2(r.textPos(), count+1) // Make new mark, incr count
-				r.goTo(r.operand(0))               // Loop
+				r.trackPush1(mark)                           // remember mark
+				r.stackPush2(r.textPos(), count+1)           // Make new mark, incr count
+				if err := r.goTo(r.operand(0)); err != nil { // Loop
+					return err
+				}
 			}
 			continue
 
@@ -423,9 +435,11 @@ func (r *runner) execute() error {
 			count := r.stackPeekN(1)
 
 			if count < 0 { // Negative count -> loop now
-				r.trackPushNeg1(mark)              // Save old mark
-				r.stackPush2(r.textPos(), count+1) // Make new mark, incr count
-				r.goTo(r.operand(0))               // Loop
+				r.trackPushNeg1(mark)                        // Save old mark
+				r.stackPush2(r.textPos(), count+1)           // Make new mark, incr count
+				if err := r.goTo(r.operand(0)); err != nil { // Loop
+					return err
+				}
 			} else { // Nonneg count -> straight now
 				r.trackPush3(mark, count, r.textPos()) // Save mark, count, position
 				r.advance(2)                           // Straight
@@ -443,10 +457,12 @@ func (r *runner) execute() error {
 			textpos := r.trackPeekN(2)
 
 			if r.trackPeekN(1) < r.operand(1) && textpos != mark { // Under limit and not empty match -> loop
-				r.textto(textpos)                        // Recall position
-				r.stackPush2(textpos, r.trackPeekN(1)+1) // Make new mark, incr count
-				r.trackPushNeg1(mark)                    // Save old mark
-				r.goTo(r.operand(0))                     // Loop
+				r.textto(textpos)                            // Recall position
+				r.stackPush2(textpos, r.trackPeekN(1)+1)     // Make new mark, incr count
+				r.trackPushNeg1(mark)                        // Save old mark
+				if err := r.goTo(r.operand(0)); err != nil { // Loop
+					return err
+				}
 				continue
 			} else { // Max loops or empty match -> backtrack
 				r.stackPush2(r.trackPeek(), r.trackPeekN(1)) // Recall old mark, count
@@ -900,18 +916,60 @@ func (r *runner) execute() error {
 		;
 
 		// "break Backward" comes here:
-		r.backtrack()
+		if err := r.backtrack(); err != nil {
+			return err
+		}
 	}
 }
 
 // increase the size of stack and track storage
-func (r *runner) ensureStorage() {
+//
+// The track (backtracking) storage is bounded by the Regexp's
+// MaxBacktrackingStackSize. ErrBacktrackingStackLimit is returned if the
+// track storage needs to grow beyond that bound.
+func (r *runner) ensureStorage() error {
 	if r.runstackpos < r.runtrackcount*4 {
 		doubleIntSlice(&r.runstack, &r.runstackpos)
 	}
-	if r.runtrackpos < r.runtrackcount*4 {
-		doubleIntSlice(&r.runtrack, &r.runtrackpos)
+	if r.runtrackpos < r.runtrackcount*4 && !r.growTrack() {
+		return ErrBacktrackingStackLimit
 	}
+	return nil
+}
+
+// growTrack doubles the track storage, without exceeding the Regexp's
+// MaxBacktrackingStackSize. It reports false if the track cannot grow.
+func (r *runner) growTrack() bool {
+	oldLen := len(r.runtrack)
+	newLen := oldLen * 2
+
+	if limit := r.re.MaxBacktrackingStackSize; limit >= 0 {
+		// never limit the track below the size that initMatch allocates
+		// for this pattern, otherwise large patterns could never match
+		if min := r.initialTrackSize(); limit < min {
+			limit = min
+		}
+		if newLen > limit {
+			newLen = limit
+		}
+	}
+	if newLen <= oldLen {
+		return false
+	}
+
+	newTrack := make([]int, newLen)
+	copy(newTrack[newLen-oldLen:], r.runtrack)
+	r.runtrackpos += newLen - oldLen
+	r.runtrack = newTrack
+	return true
+}
+
+// initialTrackSize is the size of the track storage initMatch allocates
+func (r *runner) initialTrackSize() int {
+	if size := r.runtrackcount * 8; size > 32 {
+		return size
+	}
+	return 32
 }
 
 func doubleIntSlice(s *[]int, pos *int) {
@@ -949,14 +1007,17 @@ func (r *runner) advance(i int) {
 	r.setOperator(r.code.Codes[r.codepos])
 }
 
-func (r *runner) goTo(newpos int) {
+func (r *runner) goTo(newpos int) error {
 	// when branching backward or in place, ensure storage
 	if newpos <= r.codepos {
-		r.ensureStorage()
+		if err := r.ensureStorage(); err != nil {
+			return err
+		}
 	}
 
 	r.setOperator(r.code.Codes[newpos])
 	r.codepos = newpos
+	return nil
 }
 
 func (r *runner) textto(newpos int) {
@@ -1028,7 +1089,7 @@ func (r *runner) trackPushNeg2(I1, I2 int) {
 	r.runtrack[r.runtrackpos] = -r.codepos
 }
 
-func (r *runner) backtrack() {
+func (r *runner) backtrack() error {
 	newpos := r.runtrack[r.runtrackpos]
 	r.runtrackpos++
 
@@ -1049,10 +1110,13 @@ func (r *runner) backtrack() {
 
 	// When branching backward, ensure storage
 	if newpos < r.codepos {
-		r.ensureStorage()
+		if err := r.ensureStorage(); err != nil {
+			return err
+		}
 	}
 
 	r.codepos = newpos
+	return nil
 }
 
 func (r *runner) setOperator(op int) {
@@ -1370,12 +1434,9 @@ func (r *runner) initMatch() {
 
 	r.initTrackCount()
 
-	tracksize := r.runtrackcount * 8
+	tracksize := r.initialTrackSize()
 	stacksize := r.runtrackcount * 8
 
-	if tracksize < 32 {
-		tracksize = 32
-	}
 	if stacksize < 16 {
 		stacksize = 16
 	}

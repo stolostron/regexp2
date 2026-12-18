@@ -21,6 +21,13 @@ import (
 var (
 	// DefaultMatchTimeout used when running regexp matches -- "forever"
 	DefaultMatchTimeout = time.Duration(math.MaxInt64)
+	// DefaultMaxBacktrackingStackSize is the default limit on the number of
+	// integer slots a match may use for its backtracking stack. A negative
+	// value means no limit. See Regexp.MaxBacktrackingStackSize.
+	DefaultMaxBacktrackingStackSize = 100000
+	// ErrBacktrackingStackLimit is returned when a match exceeds its
+	// configured backtracking stack size.
+	ErrBacktrackingStackLimit = errors.New("regexp2: maximum backtracking stack size exceeded")
 	// DefaultUnmarshalOptions used when unmarshaling a regex from text
 	DefaultUnmarshalOptions = None
 )
@@ -34,6 +41,13 @@ type Regexp struct {
 	// (DefaultMatchTimeout) causes all time out checking to be
 	// suppressed.
 	MatchTimeout time.Duration
+
+	// MaxBacktrackingStackSize limits the number of integer slots a match
+	// may use for its backtracking stack, to prevent patterns such as
+	// (?:^){50000000} from exhausting memory. A match that needs more
+	// returns ErrBacktrackingStackLimit. A negative value disables the
+	// limit. The default value is DefaultMaxBacktrackingStackSize.
+	MaxBacktrackingStackSize int
 
 	// read-only after Compile
 	pattern string       // as passed to Compile
@@ -68,15 +82,16 @@ func Compile(expr string, opt RegexOptions) (*Regexp, error) {
 
 	// return it
 	return &Regexp{
-		pattern:      expr,
-		options:      opt,
-		caps:         code.Caps,
-		capnames:     tree.Capnames,
-		capslist:     tree.Caplist,
-		capsize:      code.Capsize,
-		code:         code,
-		MatchTimeout: DefaultMatchTimeout,
-		muRun:        &sync.Mutex{},
+		pattern:                  expr,
+		options:                  opt,
+		caps:                     code.Caps,
+		capnames:                 tree.Capnames,
+		capslist:                 tree.Caplist,
+		capsize:                  code.Capsize,
+		code:                     code,
+		MatchTimeout:             DefaultMatchTimeout,
+		MaxBacktrackingStackSize: DefaultMaxBacktrackingStackSize,
+		muRun:                    &sync.Mutex{},
 	}, nil
 }
 
